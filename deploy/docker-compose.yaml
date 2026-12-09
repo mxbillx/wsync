@@ -1,0 +1,30 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      POSTGRES_DSN: postgres://wavesync:wavesync@postgres:5432/wavesync?sslmode=disable
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: wavesync
+      POSTGRES_PASSWORD: wavesync
+      POSTGRES_DB: wavesync
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wavesync"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
