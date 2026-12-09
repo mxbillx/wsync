@@ -29,6 +29,21 @@ type Config struct {
 	Postgres PostgresConfig
 	// Port — HTTP-порт сервиса.
 	Port string
+	// UploadSecret — секрет (HMAC) для подписи и проверки upload JWT.
+	UploadSecret string
+	// S3 — параметры S3-совместимого хранилища (MinIO локально,
+	// Object Storage Cloud.ru в проде).
+	S3 S3Config
+}
+
+// S3Config — параметры подключения к S3 отдельными значениями.
+type S3Config struct {
+	Endpoint         string
+	AccessKey        string
+	SecretKey        string
+	Bucket           string
+	UseSSL           bool
+	AutoCreateBucket bool // для локальной разработки (MinIO пустой)
 }
 
 // PostgresConfig — параметры подключения к Postgres отдельными значениями.
@@ -55,9 +70,25 @@ func Load() (Config, error) {
 			Name:     getenv("POSTGRES_DB", defaultPostgresDB),
 		},
 		Port: getenv("PORT", defaultPort),
+		// Без секрета мы не можем доверять ни одному upload JWT.
+		UploadSecret: os.Getenv("UPLOAD_SECRET"),
+		S3: S3Config{
+			Endpoint:         os.Getenv("S3_ENDPOINT"),
+			AccessKey:        os.Getenv("S3_ACCESS_KEY"),
+			SecretKey:        os.Getenv("S3_SECRET_KEY"),
+			Bucket:           os.Getenv("S3_BUCKET"),
+			UseSSL:           getenv("S3_USE_SSL", "false") == "true",
+			AutoCreateBucket: os.Getenv("S3_AUTO_CREATE_BUCKET") == "true",
+		},
 	}
 	if cfg.Postgres.Password == "" {
 		return Config{}, fmt.Errorf("POSTGRES_PASSWORD is required")
+	}
+	if cfg.UploadSecret == "" {
+		return Config{}, fmt.Errorf("UPLOAD_SECRET is required")
+	}
+	if cfg.S3.Endpoint == "" || cfg.S3.AccessKey == "" || cfg.S3.SecretKey == "" || cfg.S3.Bucket == "" {
+		return Config{}, fmt.Errorf("S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY and S3_BUCKET are required")
 	}
 	return cfg, nil
 }

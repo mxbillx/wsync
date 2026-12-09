@@ -1,0 +1,23 @@
+# Локальное окружение: включается профилем local (COMPOSE_PROFILES=local в .env).
+# Значения S3_* берутся из .env — те же ключи, что и для Object Storage в проде.
+services:
+  app:
+    depends_on:
+      minio:
+        condition: service_started
+
+  minio:
+    image: minio/minio:latest
+    profiles: [ "local" ]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - miniodata:/data
+
+volumes:
+  miniodata:

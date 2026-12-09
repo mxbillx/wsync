@@ -1,6 +1,8 @@
 .PHONY: up down logs restart ps
 
-COMPOSE = docker compose -f deploy/docker-compose.yaml --env-file .env
+# override всегда подключается, но сервис minio внутри него активен
+# только при COMPOSE_PROFILES=local (см. .env).
+COMPOSE = docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.override.yaml --env-file .env
 
 up:
 	$(COMPOSE) up -d --build
