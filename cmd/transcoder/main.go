@@ -33,13 +33,15 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
+	dsn := cfg.Postgres.DSN()
+
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	if err := migrate(cfg.PostgresDSN); err != nil {
+	if err := migrate(dsn); err != nil {
 		return err
 	}
 
@@ -86,6 +88,10 @@ func migrate(dsn string) error {
 		return err
 	}
 	defer db.Close()
+
+	if err := goose.SetDialect("postgres"); err != nil {
+		return err
+	}
 
 	// Относительный путь — в Docker каталог migrations кладём рядом с бинарником.
 	if err := goose.Up(db, "migrations"); err != nil {

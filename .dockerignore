@@ -1,0 +1,17 @@
+# Локальные файлы, которые не нужны в образе.
+.git
+.env
+.env.*
+!.env.example
+.zcodeignore
+
+# Вспомогательное; Dockerfile оставляем — build берёт его из контекста.
+deploy/*
+!deploy/Dockerfile
+
+# Результаты локальной сборки.
+bin/
+*.test
+coverage.out
+.DS_Store
+*.log
