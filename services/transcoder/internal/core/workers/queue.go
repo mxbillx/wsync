@@ -21,6 +21,14 @@ const (
 	// ackWait — сколько сервер ждёт ack. Должен быть заметно больше
 	// jobTimeout, иначе сообщение уйдёт в ределивери прямо во время работы.
 	ackWait = 5 * time.Minute
+	// maxDeliver — потолок доставок одного сообщения: воркер, упавший
+	// по OOM/SIGKILL на битом файле, не должен зациклить ределивери.
+	// Дальше сообщение глушится, а wave.failed шлёт watcher advisory.
+	maxDeliver = 2
+	// maxMsgs — жёсткий потолок размера очереди: защита диска от
+	// переполнения при недоступных воркерах. Излишек отбрасывается
+	// с наиболее старых сообщений.
+	maxMsgs = 1000
 	// fetchWait — потолок ожидания в cons.Fetch: пустая очередь — это
 	// норма, выходим из ожидания, чтобы проверить stopCh.
 	fetchWait = 2 * time.Second
@@ -31,55 +39,108 @@ const (
 	inactiveThreshold = time.Minute
 )
 
-// ensureJobsStream создаёт стрим очереди, если его ещё нет. Retention —
-// WorkQueuePolicy: сообщение удаляется из стрима сразу после ack, не
-// дожидаясь MaxAge. Задачи — файлы на диске, поэтому держим очередь
-// короткой: невзятые задачи старше часа мертвы (файл при рестарте
-// сервиса всё равно потерян).
-func ensureJobsStream(ctx context.Context, js jetstream.JetStream, subject string) error {
-	// CreateOrUpdateStream идемпотентен: вернёт существующий стрим,
-	// а при конфликте конфигурации — ошибку.
-	_, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+// streamConfig — единое описание стрима очереди: используется и при
+// создании, и при обновлении, чтобы конфигурация не расходилась.
+func streamConfig(subject string) jetstream.StreamConfig {
+	return jetstream.StreamConfig{
 		Name:      jobsStream,
 		Subjects:  []string{subject},
 		Storage:   jetstream.FileStorage,
 		Retention: jetstream.WorkQueuePolicy,
-		MaxAge:    time.Hour,
-	})
-	return err
+		// Задачи — файлы на диске: невзятая задача старше часа мертва
+		// (файл при рестарте сервиса всё равно потерян).
+		MaxAge:  time.Hour,
+		MaxMsgs: maxMsgs,
+	}
 }
 
-// ensureConsumer создаёт durable pull-консьюмер с явным ack.
-func ensureConsumer(ctx context.Context, js jetstream.JetStream) (jetstream.Consumer, error) {
-	// CreateOrUpdateConsumer сам по себе идемпотентен: вернёт существующий
-	// консьюмер, а при конфликте конфигурации — ошибку.
-	return js.CreateOrUpdateConsumer(ctx, jobsStream, jetstream.ConsumerConfig{
+// consumerConfig — единое описание durable pull-консьюмера.
+func consumerConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:           jobsDurable,
 		AckPolicy:         jetstream.AckExplicitPolicy,
 		AckWait:           ackWait,
 		MaxAckPending:     maxAckPending,
+		MaxDeliver:        maxDeliver,
 		InactiveThreshold: inactiveThreshold,
-	})
+	}
 }
 
-// enqueue публикует задачу в стрим и ждёт ack сервера. Ошибку
-// маппим в ErrQueueFull / ErrPoolStopped, чтобы хендлер различил
-// "временно забито" и "сервис останавливается".
+// ensureJobsStream создаёт стрим очереди или приводит существующий
+// к текущей конфигурации: изменения применяются при каждом старте.
+// Retention через UpdateStream менять нельзя — при расхождении стрим
+// пересоздаётся (незаконченные задачи при этом теряются).
+func ensureJobsStream(ctx context.Context, js jetstream.JetStream, subject string) error {
+	cfg := streamConfig(subject)
+	// Stream возвращает ошибки ErrStreamNotFound, если стрима нет.
+	strm, err := js.Stream(ctx, jobsStream)
+	switch {
+	case errors.Is(err, jetstream.ErrStreamNotFound):
+		if _, err := js.CreateStream(ctx, cfg); err != nil {
+			return fmt.Errorf("add stream %s: %w", jobsStream, err)
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("stream info %s: %w", jobsStream, err)
+	case strm.CachedInfo().Config.Retention != cfg.Retention:
+		// Старый стрим с другой политикой хранения: удалить и создать заново.
+		if err := js.DeleteStream(ctx, jobsStream); err != nil {
+			return fmt.Errorf("delete stream %s: %w", jobsStream, err)
+		}
+		if _, err := js.CreateStream(ctx, cfg); err != nil {
+			return fmt.Errorf("recreate stream %s: %w", jobsStream, err)
+		}
+		return nil
+	}
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		return fmt.Errorf("update stream %s: %w", jobsStream, err)
+	}
+	return nil
+}
+
+// ensureConsumer создаёт durable pull-консьюмер с явным ack или обновляет
+// параметры существующего: изменения применяются при каждом старте.
+func ensureConsumer(ctx context.Context, js jetstream.JetStream) (jetstream.Consumer, error) {
+	cfg := consumerConfig()
+	// Consumer возвращает ErrConsumerNotFound, если консьюмера нет.
+	_, err := js.Consumer(ctx, jobsStream, jobsDurable)
+	switch {
+	case errors.Is(err, jetstream.ErrConsumerNotFound):
+		cons, err := js.CreateConsumer(ctx, jobsStream, cfg)
+		if err != nil {
+			return nil, fmt.Errorf("add consumer %s: %w", jobsDurable, err)
+		}
+		return cons, nil
+	case err != nil:
+		return nil, fmt.Errorf("consumer info %s: %w", jobsDurable, err)
+	}
+	cons, err := js.UpdateConsumer(ctx, jobsStream, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("update consumer %s: %w", jobsDurable, err)
+	}
+	return cons, nil
+}
+
+// enqueue публикует задачу в стрим и ждёт ack сервера. ErrQueueFull —
+// стрим забит лимитами или NATS не ответил (можно повторить позже),
+// ErrPublishFailed — прочий сбой публикации; ErrPoolStopped сюда не
+// попадает — это состояние Pool.Submit, а не очереди.
 func enqueue(ctx context.Context, js jetstream.JetStream, subject string, j Job) error {
 	data, err := json.Marshal(j)
 	if err != nil {
-		return fmt.Errorf("%w: marshal job: %v", ErrPoolStopped, err)
+		return fmt.Errorf("%w: marshal job: %v", ErrPublishFailed, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, pubTimeout)
 	defer cancel()
 	if _, err := js.Publish(ctx, subject, data); err != nil {
 		switch {
-		case errors.Is(err, nats.ErrTimeout), errors.Is(err, nats.ErrNoResponders):
-			// Аck не дождались: стрим забит (лимит/бэкпрессия) или NATS
-			// недоступен в этот момент — клиент может повторить позже.
+		case errors.Is(err, jetstream.ErrMaxBytesExceeded), errors.Is(err, jetstream.ErrStreamMessageExceedsMaximum),
+			errors.Is(err, nats.ErrTimeout), errors.Is(err, nats.ErrNoResponders):
+			// Лимиты стрима / бэкпрессия / NATS недоступен в этот момент —
+			// клиент может повторить позже.
 			return fmt.Errorf("%w: %v", ErrQueueFull, err)
 		default:
-			return fmt.Errorf("%w: %v", ErrPoolStopped, err)
+			return fmt.Errorf("%w: %v", ErrPublishFailed, err)
 		}
 	}
 	return nil

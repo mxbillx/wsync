@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -43,7 +44,13 @@ var (
 	// ErrQueueFull — очередь временно забита или NATS не ответил на ack:
 	// задача не принята, можно повторить с задержкой.
 	ErrQueueFull = errors.New("job queue is full, retry later")
+	// ErrPublishFailed — публикация задачи не удалась по не-временной
+	// причине (битый payload, отказ сервера): повтор не гарантирован.
+	ErrPublishFailed = errors.New("job publish failed")
 )
+
+// advisoryMaxDeliveries — тема advisory-события об исчерпании MaxDeliveries.
+const advisoryMaxDeliveries = "$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.>"
 
 // Job — единица работы. Владеет meta: воркер удаляет временные файлы.
 type Job struct {
@@ -98,7 +105,67 @@ func New(n int, js jetstream.JetStream, jobsSubject string, pub *events.Publishe
 	for i := range n {
 		go p.worker(i, cons)
 	}
+	// MaxDeliver глушит сообщение без ack — процесс уже умер и wave.failed
+	// не отправил. Watcher по advisory достаёт тело задачи и шлёт событие.
+	if err := p.watchMaxDeliveries(); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// maxDeliveriesAdvisory — полезная нагрузка advisory-события
+// $JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.> (io.nats.jetstream.advisory.v1.max_deliver).
+type maxDeliveriesAdvisory struct {
+	Stream    string `json:"stream"`
+	Consumer  string `json:"consumer"`
+	StreamSeq uint64 `json:"stream_seq"`
+}
+
+// watchMaxDeliveries подписывается на advisory об исчерпании MaxDeliver:
+// по stream_seq достаём исходное сообщение из стрима и публикуем
+// wave.failed. Best-effort: тело могло уже удалиться — тогда просто лог.
+func (p *Pool) watchMaxDeliveries() error {
+	sub, err := p.pub.Conn().Subscribe(advisoryMaxDeliveries, func(m *nats.Msg) {
+		var adv maxDeliveriesAdvisory
+		if err := json.Unmarshal(m.Data, &adv); err != nil {
+			log.Printf("max deliveries advisory: bad payload: %v", err)
+			return
+		}
+		if adv.Stream != jobsStream || adv.Consumer != jobsDurable {
+			return
+		}
+		var j Job
+		ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+		defer cancel()
+		strm, err := p.js.Stream(ctx, jobsStream)
+		if err == nil {
+			var raw *jetstream.RawStreamMsg
+			raw, err = strm.GetMsg(ctx, adv.StreamSeq)
+			if err == nil {
+				err = json.Unmarshal(raw.Data, &j)
+			}
+		}
+		if err != nil || j.Meta == nil {
+			// Тело уже удалено или не парсится — wave остаётся
+			// без события, это best-effort сценарий.
+			log.Printf("max deliveries advisory: wave %d: %v", adv.StreamSeq, err)
+			return
+		}
+		log.Printf("wave %s: exhausted max deliveries, marking failed", j.Meta.WaveID)
+		p.fail(j.Meta, "max_deliveries_exceeded", "job delivery attempts exhausted (worker crashed repeatedly)")
+	})
+	if err != nil {
+		return fmt.Errorf("subscribe max deliveries advisory: %w", err)
+	}
+	// Чистая подписка на advisory — соединение закрывает её само через Close,
+	// но явная автоочистка при завершении воркеров не помешает.
+	p.wg.Add(1)
+	go func() {
+		<-p.stopCh
+		_ = sub.Unsubscribe()
+		p.wg.Done()
+	}()
+	return nil
 }
 
 // Submit публикует задачу в очередь без ожидания свободного воркера.

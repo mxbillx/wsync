@@ -83,6 +83,11 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, name, subject str
 
 // JetStream отдаёт общий JetStream: им пользуется, например,
 // пул воркеров для очереди задач.
+// Conn отдаёт чистое соединение для подписок вне стримов (advisory-события).
+func (p *Publisher) Conn() *nats.Conn {
+	return p.conn
+}
+
 func (p *Publisher) JetStream() jetstream.JetStream {
 	return p.js
 }
