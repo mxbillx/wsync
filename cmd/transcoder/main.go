@@ -2,21 +2,16 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"log"
 	"net/http"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib" // регистрирует драйвер "pgx" для database/sql
-	"github.com/pressly/goose/v3"
-
 	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
-	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
 	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
 	"github.com/mxbillx/wsync-transcoder/internal/config"
+	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
 	"github.com/mxbillx/wsync-transcoder/internal/storage"
 	"github.com/mxbillx/wsync-transcoder/internal/upload"
 )
@@ -38,18 +33,6 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	dsn := cfg.Postgres.DSN()
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-
-	if err := migrate(dsn); err != nil {
-		return err
-	}
-
 	validator, err := audio_security.NewValidator(cfg.UploadSecret)
 	if err != nil {
 		return err
@@ -70,10 +53,6 @@ func run() error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		if err := pool.Ping(ctx); err != nil {
-			http.Error(w, "db unavailable", http.StatusServiceUnavailable)
-			return
-		}
 		w.WriteHeader(http.StatusOK)
 	})
 	upload.NewHandler(validator, audio_cutter.NewCutter(), s3Client, lufs_checker.NewChecker()).Register(mux)
@@ -102,25 +81,5 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return err
 	}
-	return nil
-}
-
-// migrate применяет миграции goose из каталога migrations при старте.
-func migrate(dsn string) error {
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-
-	if err := goose.SetDialect("postgres"); err != nil {
-		return err
-	}
-
-	// Относительный путь — в Docker каталог migrations кладём рядом с бинарником.
-	if err := goose.Up(db, "migrations"); err != nil {
-		return err
-	}
-	log.Println("migrations applied")
 	return nil
 }

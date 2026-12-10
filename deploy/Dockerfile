@@ -11,5 +11,4 @@ RUN apk add --no-cache ca-certificates ffmpeg && adduser -D app
 USER app
 WORKDIR /app
 COPY --from=build /out/transcoder .
-COPY migrations ./migrations
 ENTRYPOINT ["./transcoder"]
