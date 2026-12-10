@@ -11,6 +11,7 @@ import (
 
 	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
 	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
+	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
 	"github.com/mxbillx/wsync-transcoder/internal/storage"
 )
 
@@ -19,11 +20,12 @@ type Handler struct {
 	validator *audio_security.Validator
 	cutter    *audio_cutter.Cutter
 	storage   *storage.Client
+	lufs      *lufs_checker.Checker
 }
 
 // NewHandler собирает хендлер.
-func NewHandler(v *audio_security.Validator, c *audio_cutter.Cutter, s *storage.Client) *Handler {
-	return &Handler{validator: v, cutter: c, storage: s}
+func NewHandler(v *audio_security.Validator, c *audio_cutter.Cutter, s *storage.Client, l *lufs_checker.Checker) *Handler {
+	return &Handler{validator: v, cutter: c, storage: s, lufs: l}
 }
 
 // Register добавляет маршрут в mux.
@@ -33,10 +35,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 // uploadResponse — ответ об успешной обработке.
 type uploadResponse struct {
-	ManifestKey   string `json:"manifest_key"`
-	Prefix        string `json:"prefix"`
-	UploadedFiles int    `json:"uploaded_files"`
-	SegmentCount  int    `json:"segment_count"`
+	ManifestKey   string  `json:"manifest_key"`
+	Prefix        string  `json:"prefix"`
+	UploadedFiles int     `json:"uploaded_files"`
+	SegmentCount  int     `json:"segment_count"`
+	Lufs          float64 `json:"lufs"`
 }
 
 // handle: проверка -> нарезка -> выгрузка. На любом шаге временные
@@ -48,6 +51,13 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer audio_security.CleanupDir(meta)
+
+	lufs, err := h.lufs.Check(r.Context(), meta.FilePath)
+	if err != nil {
+		log.Printf("upload: lufs check failed: %v", err)
+		http.Error(w, "lufs check failed", http.StatusInternalServerError)
+		return
+	}
 
 	cut, err := h.cutter.Cut(r.Context(), meta)
 	if err != nil {
@@ -65,8 +75,8 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("upload: ok prefix=%s files=%d segments=%d bytes=%d",
-		res.Prefix, res.UploadedFiles, cut.SegmentCount, res.TotalBytes)
+	log.Printf("upload: ok prefix=%s files=%d segments=%d bytes=%d lufs=%.1f",
+		res.Prefix, res.UploadedFiles, cut.SegmentCount, res.TotalBytes, lufs)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -75,6 +85,7 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 		Prefix:        res.Prefix,
 		UploadedFiles: res.UploadedFiles,
 		SegmentCount:  cut.SegmentCount,
+		Lufs:          lufs,
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
+	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
 	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
 	"github.com/mxbillx/wsync-transcoder/internal/config"
 	"github.com/mxbillx/wsync-transcoder/internal/storage"
@@ -75,7 +76,7 @@ func run() error {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	upload.NewHandler(validator, audio_cutter.NewCutter(), s3Client).Register(mux)
+	upload.NewHandler(validator, audio_cutter.NewCutter(), s3Client, lufs_checker.NewChecker()).Register(mux)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),
