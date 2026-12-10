@@ -1,5 +1,5 @@
 // Package storage выгружает результаты нарезки (audio_cutter.CutResult)
-// в S3-совместимое хранилище: локально MinIO, в проде Object Storage
+// в S3-совместимое хранилище: локально SeaweedFS, в проде Object Storage
 // (Cloud.ru). Пакет ничего не знает про Postgres — только S3.
 package storage
 
@@ -10,17 +10,18 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
-	"github.com/mxbillx/wavesync-transcoder/internal/audio_cutter"
+	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
 )
 
 // Config — параметры подключения к S3.
 type Config struct {
-	Endpoint        string // "minio:9000" локально, хост Cloud.ru в проде
-	AccessKey       string
-	SecretKey       string
-	Bucket          string
-	UseSSL          bool
-	AutoCreateBucket bool // true для локальной разработки (MinIO пустой)
+	Endpoint         string // "seaweedfs:8333" локально, хост Cloud.ru в проде
+	AccessKey        string
+	SecretKey        string
+	Bucket           string
+	Region           string // регион SigV4 ("us-east-1" по умолчанию; Cloud.ru — ru-central-1)
+	UseSSL           bool
+	AutoCreateBucket bool // true для локальной разработки (SeaweedFS пустой)
 }
 
 // UploadResult — итог выгрузки одного трека.
@@ -52,6 +53,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 
 	mc, err := minio.New(cfg.Endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Region: cfg.Region,
 		Secure: cfg.UseSSL,
 	})
 	if err != nil {

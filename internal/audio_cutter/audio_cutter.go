@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mxbillx/wavesync-transcoder/internal/audio_security"
+	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
 )
 
 const (
@@ -68,6 +68,13 @@ type CutResult struct {
 	TotalBytes int64
 	// SegmentCount — количество .m4s сегментов.
 	SegmentCount int
+}
+
+// Cleanup удаляет временную папку с результатами нарезки.
+func (r *CutResult) Cleanup() {
+	if r != nil && r.WorkDir != "" {
+		os.RemoveAll(r.WorkDir)
+	}
 }
 
 // Cutter нарезает аудио через ffmpeg. Создаётся один раз на сервис.

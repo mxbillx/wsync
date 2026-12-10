@@ -31,7 +31,7 @@ type Config struct {
 	Port string
 	// UploadSecret — секрет (HMAC) для подписи и проверки upload JWT.
 	UploadSecret string
-	// S3 — параметры S3-совместимого хранилища (MinIO локально,
+	// S3 — параметры S3-совместимого хранилища (SeaweedFS локально,
 	// Object Storage Cloud.ru в проде).
 	S3 S3Config
 }
@@ -42,8 +42,9 @@ type S3Config struct {
 	AccessKey        string
 	SecretKey        string
 	Bucket           string
+	Region           string // регион SigV4; Cloud.ru требует ru-central-1
 	UseSSL           bool
-	AutoCreateBucket bool // для локальной разработки (MinIO пустой)
+	AutoCreateBucket bool // для локальной разработки (SeaweedFS пустой)
 }
 
 // PostgresConfig — параметры подключения к Postgres отдельными значениями.
@@ -77,6 +78,7 @@ func Load() (Config, error) {
 			AccessKey:        os.Getenv("S3_ACCESS_KEY"),
 			SecretKey:        os.Getenv("S3_SECRET_KEY"),
 			Bucket:           os.Getenv("S3_BUCKET"),
+			Region:           getenv("S3_REGION", "ru-central-1"),
 			UseSSL:           getenv("S3_USE_SSL", "false") == "true",
 			AutoCreateBucket: os.Getenv("S3_AUTO_CREATE_BUCKET") == "true",
 		},

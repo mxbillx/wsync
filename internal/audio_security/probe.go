@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os/exec"
+	"strconv"
 	"time"
 )
 
@@ -24,9 +25,12 @@ type ffProbeOutput struct {
 		} `json:"disposition"`
 	} `json:"streams"`
 	Format struct {
-		FormatName    string `json:"format_name"`
-		DurationFloat float64 `json:"duration"`
+		FormatName string `json:"format_name"`
+		// duration ffprobe отдаёт строкой ("154.274000") — парсим сами.
+		DurationStr string `json:"duration"`
 	} `json:"format"`
+
+	DurationFloat float64 // заполняется в probe() из Format.DurationStr
 }
 
 // probe запускает ffprobe по файлу и разбирает JSON. Аргументы передаются
@@ -58,7 +62,12 @@ func probe(ctx context.Context, path string) (*ffProbeOutput, *ValidationError) 
 	if err := json.Unmarshal(out, &res); err != nil {
 		return nil, fail(CodeInternal, "parse ffprobe output: %v", err)
 	}
-	if res.Format.DurationFloat == 0 && len(res.Streams) == 0 {
+	dur, err := strconv.ParseFloat(res.Format.DurationStr, 64)
+	if err != nil {
+		return nil, fail(CodeProbeFailed, "ffprobe returned no duration")
+	}
+	res.DurationFloat = dur
+	if res.DurationFloat == 0 && len(res.Streams) == 0 {
 		return nil, fail(CodeProbeFailed, "ffprobe returned no streams")
 	}
 	return &res, nil
@@ -91,10 +100,10 @@ func validateProbe(res *ffProbeOutput) *ValidationError {
 		return fail(CodeNoAudio, "no audio stream in file")
 	}
 
-	if res.Format.DurationFloat <= 0 {
+	if res.DurationFloat <= 0 {
 		return fail(CodeProbeFailed, "missing or invalid duration")
 	}
-	if d := time.Duration(res.Format.DurationFloat * float64(time.Second)); d > maxDuration {
+	if d := time.Duration(res.DurationFloat * float64(time.Second)); d > maxDuration {
 		return fail(CodeTooLong, "duration %s exceeds limit %s", d, maxDuration)
 	}
 	return nil

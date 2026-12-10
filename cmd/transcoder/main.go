@@ -13,7 +13,11 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // регистрирует драйвер "pgx" для database/sql
 	"github.com/pressly/goose/v3"
 
-	"github.com/mxbillx/wavesync-transcoder/internal/config"
+	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
+	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
+	"github.com/mxbillx/wsync-transcoder/internal/config"
+	"github.com/mxbillx/wsync-transcoder/internal/storage"
+	"github.com/mxbillx/wsync-transcoder/internal/upload"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -45,6 +49,24 @@ func run() error {
 		return err
 	}
 
+	validator, err := audio_security.NewValidator(cfg.UploadSecret)
+	if err != nil {
+		return err
+	}
+
+	s3Client, err := storage.New(ctx, storage.Config{
+		Endpoint:         cfg.S3.Endpoint,
+		AccessKey:        cfg.S3.AccessKey,
+		SecretKey:        cfg.S3.SecretKey,
+		Bucket:           cfg.S3.Bucket,
+		Region:           cfg.S3.Region,
+		UseSSL:           cfg.S3.UseSSL,
+		AutoCreateBucket: cfg.S3.AutoCreateBucket,
+	})
+	if err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if err := pool.Ping(ctx); err != nil {
@@ -53,6 +75,7 @@ func run() error {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	upload.NewHandler(validator, audio_cutter.NewCutter(), s3Client).Register(mux)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

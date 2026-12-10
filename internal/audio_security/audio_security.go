@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 
 	"github.com/google/uuid"
+	"github.com/mxbillx/wsync-transcoder/internal/upload_jwt"
 )
 
 // minFileSize — файлы меньше этого размера считаем пустышками.
@@ -66,7 +67,7 @@ func (v *Validator) Inspect(ctx context.Context, r *http.Request) (*AudioMeta, *
 	if token == "" {
 		return nil, fail(CodeUnauthorized, "upload token is missing")
 	}
-	claims, err := parseUploadToken(token, v.uploadSecret)
+	claims, err := upload_jwt.ParseUploadToken(token, v.uploadSecret)
 	if err != nil {
 		return nil, fail(CodeUnauthorized, "invalid upload token: %v", err)
 	}
@@ -110,7 +111,7 @@ func (v *Validator) Inspect(ctx context.Context, r *http.Request) (*AudioMeta, *
 	}
 
 	return &AudioMeta{
-		DurationSec: res.Format.DurationFloat,
+		DurationSec: res.DurationFloat,
 		FormatName:  res.Format.FormatName,
 		AudioCodecs: audioCodecs(res),
 		FilePath:    path,

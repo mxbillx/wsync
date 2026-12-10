@@ -11,7 +11,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/mxbillx/wavesync-transcoder/internal/audio_cutter"
+	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
 )
 
 const (

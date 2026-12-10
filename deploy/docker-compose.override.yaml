@@ -3,21 +3,36 @@
 services:
   app:
     depends_on:
-      minio:
+      # required: false — сервис живёт в профиле local; без профиля он
+      # исключён из проекта, и жёсткая зависимость ломала бы down.
+      seaweedfs:
         condition: service_started
+        required: false
 
-  minio:
-    image: minio/minio:latest
+  # Локальная замена Object Storage Cloud.ru: SeaweedFS в режиме
+  # master + volume + filer + S3-шлюз в одном контейнере.
+  # minio/minio удалён с Docker Hub в 2025, поэтому используется SeaweedFS.
+  seaweedfs:
+    # 3.96 — последний проверенный тег: статические identities из s3.json
+    # работают; в 4.56/4.57 их заменил новый "standard IAM" и доступ по
+    # статическим ключам сломался (seaweedfs#8896, #7720).
+    image: chrislusf/seaweedfs:3.96
     profiles: [ "local" ]
-    command: server /data --console-address ":9001"
+    # Ключи передаются env-переменными AWS_* (поддерживаются как
+    # fallback-identity с правами Admin, см. auth_credentials.go 3.96).
+    command: >-
+      server -dir=/data -ip=seaweedfs
+      -master.volumeSizeLimitMB=16384
+      -s3 -s3.port=8333
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?}
-    ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?}
     volumes:
-      - miniodata:/data
+      - seaweeddata:/data
+    ports:
+      - "127.0.0.1:8333:8333" # S3 API
+      - "127.0.0.1:9333:9333" # веб-UI master
+      - "127.0.0.1:8888:8888" # веб-UI filer — браузер файлов (/buckets/tracks/...)
 
 volumes:
-  miniodata:
+  seaweeddata:

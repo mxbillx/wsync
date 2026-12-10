@@ -1,4 +1,4 @@
-package audio_security
+package upload_jwt
 
 import (
 	"errors"
@@ -15,15 +15,15 @@ type UploadClaims struct {
 	jwt.RegisteredClaims
 }
 
-// parseUploadToken проверяет подпись upload JWT (HMAC) и возвращает claims.
-func parseUploadToken(tokenString, secret string) (*UploadClaims, error) {
+// ParseUploadToken проверяет подпись upload JWT (HMAC) и возвращает claims.
+func ParseUploadToken(tokenString, secret string) (*UploadClaims, error) {
 	claims := &UploadClaims{}
 	token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method %v", t.Header["alg"])
 		}
 		return []byte(secret), nil
-	})
+	}, jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, err
 	}

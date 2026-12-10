@@ -6,7 +6,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o /out/transcoder ./cmd/transcoder
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && adduser -D app
+# ffmpeg нужен сервису: ffprobe (audio_security) и нарезка в HLS (audio_cutter).
+RUN apk add --no-cache ca-certificates ffmpeg && adduser -D app
 USER app
 WORKDIR /app
 COPY --from=build /out/transcoder .
