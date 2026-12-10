@@ -1,8 +1,9 @@
 .PHONY: up down logs restart ps
 
-# override всегда подключается, но сервис minio внутри него активен
-# только при COMPOSE_PROFILES=local (см. .env).
-COMPOSE = docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.override.yaml --env-file .env
+# Файлы по умолчанию: docker-compose.yml + docker-compose.override.yml
+# compose подключает автоматически; seaweedfs из override активен только
+# при COMPOSE_PROFILES=local (см. .env).
+COMPOSE = docker compose --env-file .env
 
 up:
 	$(COMPOSE) up -d --build
@@ -14,7 +15,7 @@ logs:
 	$(COMPOSE) logs -f
 
 restart:
-	$(COMPOSE) restart app
+	$(COMPOSE) restart transcoder
 
 ps:
 	$(COMPOSE) ps

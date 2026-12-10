@@ -1,4 +1,4 @@
-module github.com/mxbillx/wsync-transcoder
+module github.com/mxbillx/wsync
 
 go 1.27.5
 
