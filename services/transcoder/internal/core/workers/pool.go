@@ -8,12 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mxbillx/wsync/pkg/events"
 	"github.com/mxbillx/wsync/services/transcoder/internal/audio_cutter"
@@ -29,6 +29,13 @@ const jobTimeout = 2 * time.Minute
 // maxAckPending — сколько сообщений консьюмер может держать невзятыми;
 // с запасом к числу воркеров, чтобы Fetch не блокировался сервером.
 const maxAckPending = 8
+
+// ackTimeout — потолок на AckSync/Term: гарантируем, что подтверждение
+// реально дошло до сервера до завершения горутины.
+const ackTimeout = 5 * time.Second
+
+// setupTimeout — потолок на создание стрима/консьюмера при старте пула.
+const setupTimeout = 10 * time.Second
 
 var (
 	// ErrPoolStopped — Submit после Stop: задача не принята, сервис останавливается.
@@ -46,12 +53,12 @@ type Job struct {
 // Pool — пул из N воркеров поверх JetStream-очереди. Stop прекращает
 // приём задач и дожидается завершения уже взятых.
 type Pool struct {
-	js      nats.JetStreamContext
+	js      jetstream.JetStream
 	subject string
 
-	wg     sync.WaitGroup
-	stopMu sync.Mutex
-	stopCh chan struct{}
+	wg      sync.WaitGroup
+	stopMu  sync.Mutex
+	stopCh  chan struct{}
 	stopped bool
 
 	pub    *events.Publisher
@@ -62,11 +69,18 @@ type Pool struct {
 
 // New создаёт JetStream-стрим и durable-консьюмер очереди задач и
 // запускает n воркеров.
-func New(n int, js nats.JetStreamContext, jobsSubject string, pub *events.Publisher, l *lufs_checker.Checker, c *audio_cutter.Cutter, s *storage.Client) (*Pool, error) {
-	if err := ensureJobsStream(js, jobsSubject); err != nil {
+func New(n int, js jetstream.JetStream, jobsSubject string, pub *events.Publisher, l *lufs_checker.Checker, c *audio_cutter.Cutter, s *storage.Client) (*Pool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
+	defer cancel()
+	if err := ensureJobsStream(ctx, js, jobsSubject); err != nil {
 		return nil, err
 	}
-	if err := ensureConsumer(js); err != nil {
+	// Все воркеры работают с одним общим pull-консьюмером: Fetch — это
+	// отдельный pull-запрос на каждый вызов, раздачу сообщений делает
+	// сервер. Отдельных подписок нет, поэтому и Unsubscribe не нужен —
+	// нечего утекать; консьюмер пересоздаётся на старте пула.
+	cons, err := ensureConsumer(ctx, js)
+	if err != nil {
 		return nil, err
 	}
 
@@ -80,20 +94,9 @@ func New(n int, js nats.JetStreamContext, jobsSubject string, pub *events.Publis
 		store:   s,
 	}
 
-	// Каждый воркер со своей pull-подпиской на общий durable-консьюмер:
-	// сообщения между ними сервер раздаёт сам.
 	p.wg.Add(n)
 	for i := range n {
-		sub, err := js.PullSubscribe(jobsSubject, jobsDurable,
-			nats.ManualAck(),
-			nats.InactiveThreshold(time.Minute),
-		)
-		if err != nil {
-			p.stop()
-			p.wg.Wait()
-			return nil, fmt.Errorf("pull subscribe: %w", err)
-		}
-		go p.worker(i, sub)
+		go p.worker(i, cons)
 	}
 	return p, nil
 }
@@ -107,7 +110,7 @@ func (p *Pool) Submit(j Job) error {
 		return ErrPoolStopped
 	}
 	p.stopMu.Unlock()
-	return enqueue(p.js, p.subject, j)
+	return enqueue(context.Background(), p.js, p.subject, j)
 }
 
 // Stop прекращает приём задач и дожидается завершения уже взятых.
@@ -130,7 +133,7 @@ func (p *Pool) stop() {
 // worker в цикле забирает по одной задаче из очереди, пока не придёт
 // сигнал остановки. Fetch с коротким таймаутом — пустая очередь не
 // мешает завершиться.
-func (p *Pool) worker(n int, sub *nats.Subscription) {
+func (p *Pool) worker(n int, cons jetstream.Consumer) {
 	defer p.wg.Done()
 	for {
 		select {
@@ -138,35 +141,49 @@ func (p *Pool) worker(n int, sub *nats.Subscription) {
 			return
 		default:
 		}
-		msgs, err := sub.Fetch(1, nats.MaxWait(fetchWait))
-		switch {
-		case err == nats.ErrTimeout:
-			continue
-		case err != nil:
-			// Разрыв соединения — клиент переподключается сам; без
-			// паузы цикл будет крутиться вхолостую на ошибках.
+		// Fetch неблокирующий: отдаёт батч с каналом сообщений; пустая
+		// очередь закрывает канал с ErrTimeout — это норма, проверяем stopCh.
+		batch, err := cons.Fetch(1, jetstream.FetchMaxWait(fetchWait))
+		if err != nil {
 			log.Printf("worker-%d: fetch: %v", n, err)
 			time.Sleep(time.Second)
 			continue
 		}
-		for _, msg := range msgs {
+		for msg := range batch.Messages() {
 			p.handle(n, msg)
+		}
+		if err := batch.Error(); err != nil && err != nats.ErrTimeout {
+			// Разрыв соединения — клиент переподключается сам; без
+			// паузы цикл будет крутиться вхолостую на ошибках.
+			log.Printf("worker-%d: batch: %v", n, err)
+			time.Sleep(time.Second)
 		}
 	}
 }
 
 // handle разбирает сообщение, обрабатывает и закрывает его ack'ом
 // (в любом исходе — фейл уже опубликован событием wave.failed).
-func (p *Pool) handle(n int, msg *nats.Msg) {
+func (p *Pool) handle(n int, msg jetstream.Msg) {
 	var j Job
-	if err := json.Unmarshal(msg.Data, &j); err != nil || j.Meta == nil {
+	if err := json.Unmarshal(msg.Data(), &j); err != nil || j.Meta == nil {
 		// Битое сообщение не имеет шансов — глушим навсегда.
 		log.Printf("worker-%d: malformed job message: %v", n, err)
-		msg.Term()
+		if err := msg.Term(); err != nil {
+			log.Printf("worker-%d: term: %v", n, err)
+		}
 		return
 	}
 	p.process(n, j)
-	msg.Ack()
+	// DoubleAck — аналог AckSync из legacy API: дожидаемся подтверждения
+	// сервера, чтобы задача не ушла в ределивери, если сервис завершится
+	// сразу после обработки.
+	ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+	defer cancel()
+	if err := msg.DoubleAck(ctx); err != nil {
+		// Ределивери после отработанной задачи безвреден: события уже
+		// опубликованы, повторная обработка перезапишет те же файлы.
+		log.Printf("worker-%d: ack: %v", n, err)
+	}
 }
 
 // process — конвейер одного wave. Любой шаг упал — wave.failed,
@@ -184,6 +201,9 @@ func (p *Pool) process(n int, j Job) {
 			log.Printf("worker-%d: recovered panic in wave %s: %v", n, meta.WaveID, r)
 			p.fail(meta, "internal_panic", "unexpected panic during processing")
 		}
+		// CleanupDir выполняется последним (LIFO): сначала чистит cutter
+		// свои сегменты, потом общий временный каталог. RemoveAll не
+		// ошибается на уже удалённых путях, так что конфликтов нет.
 		audio_security.CleanupDir(meta)
 	}()
 

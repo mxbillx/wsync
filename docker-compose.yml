@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: services/transcoder/Dockerfile
     environment:
-      PORT: ${PORT:-8080}
+      TRANSCODER_PORT: ${TRANSCODER_PORT:-8080}
       UPLOAD_SECRET: ${UPLOAD_SECRET:?}
       # Один и тот же набор ключей для SeaweedFS (local) и Object Storage
       # Cloud.ru (prod); выбор окружения — COMPOSE_PROFILES в .env.
@@ -20,14 +20,14 @@ services:
       S3_REGION: ${S3_REGION:-ru-central-1}
       S3_USE_SSL: ${S3_USE_SSL:-false}
       S3_AUTO_CREATE_BUCKET: ${S3_AUTO_CREATE_BUCKET:-false}
-      GO_COUNT: ${GO_COUNT:-2}
+      TRANSCODER_WORKERS: ${TRANSCODER_WORKERS:-2}
       NATS_URL: ${NATS_URL:-nats://nats:4222}
       NATS_SUBJECT: ${NATS_SUBJECT:-wave.events}
     depends_on:
       nats:
         condition: service_started
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "${TRANSCODER_PORT:-8080}:${TRANSCODER_PORT:-8080}"
 
   # NATS — публикация событий wave.processing / wave.ready / wave.failed.
   # Без JetStream: события — уведомления, персистентность подключим позже.

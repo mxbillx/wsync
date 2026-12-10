@@ -94,6 +94,12 @@ func run() error {
 	}
 
 	log.Println("shutting down...")
+
+	// Порядок остановки важен: сначала HTTP (новые задачи не приходят),
+	// затем pool.Stop() — дорабатывающие воркеры публикуют события, и
+	// только потом pub.Close() (Drain) — иначе WaveReady уйдёт в закрытый
+	// NATS. Выполняется в порядке defer (LIFO): srv.Shutdown -> pool.Stop
+	// -> pub.Close.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {

@@ -43,8 +43,8 @@ type S3Config struct {
 
 // NATSConfig — параметры подключения к NATS.
 type NATSConfig struct {
-	URL        string // например nats://nats:4222
-	Subject    string // subject для событий wave
+	URL         string // например nats://nats:4222
+	Subject     string // subject для событий wave
 	JobsSubject string // subject очереди задач на нарезку (JetStream)
 }
 
@@ -54,9 +54,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("read .env: %w", err)
 	}
 
-	workers, err := strconv.Atoi(getenv("GO_COUNT", strconv.Itoa(defaultWorkers)))
+	workers, err := strconv.Atoi(getenv("TRANSCODER_WORKERS", strconv.Itoa(defaultWorkers)))
 	if err != nil || workers < 1 {
-		return Config{}, fmt.Errorf("GO_COUNT must be a positive integer, got %q", os.Getenv("GO_COUNT"))
+		return Config{}, fmt.Errorf("TRANSCODER_WORKERS must be a positive integer, got %q", os.Getenv("TRANSCODER_WORKERS"))
 	}
 
 	cfg := Config{
