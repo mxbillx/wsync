@@ -7,12 +7,16 @@ package upload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
 	"github.com/mxbillx/wsync/services/transcoder/internal/audio_security"
 	"github.com/mxbillx/wsync/services/transcoder/internal/core/workers"
 )
+
+// retryAfterSeconds — сколько секунд клиенту подождать до повтора при 429.
+const retryAfterSeconds = "5"
 
 // Handler обрабатывает загрузку трека. Все зависимости создаются один раз.
 type Handler struct {
@@ -49,11 +53,17 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.pool.Submit(workers.Job{Meta: meta}); err != nil {
-		// Пул остановлен или очередь полна: файл не принят, воркер его
-		// не увидит — прибираемся здесь.
+		// Задача не принята, воркер файл не увидит — прибираемся здесь.
 		audio_security.CleanupDir(meta)
-		log.Printf("upload: pool unavailable: %v", err)
-		http.Error(w, `{"error":"service_unavailable"}`, http.StatusServiceUnavailable)
+		log.Printf("upload: submit rejected: %v", err)
+		switch {
+		case errors.Is(err, workers.ErrQueueFull):
+			// Очередь временно забита — клиенту стоит повторить позже.
+			w.Header().Set("Retry-After", retryAfterSeconds)
+			http.Error(w, `{"error":"queue_full"}`, http.StatusTooManyRequests)
+		default: // workers.ErrPoolStopped и прочее — сервис останавливается.
+			http.Error(w, `{"error":"service_unavailable"}`, http.StatusServiceUnavailable)
+		}
 		return
 	}
 

@@ -1,4 +1,4 @@
-// Package events — публикация событий жизненного цикла wave в NATS.
+// Package events — публикация событий жизненного цикла wave в NATS JetStream.
 // Один subject, событие различается полем "event" в JSON.
 package events
 
@@ -18,17 +18,22 @@ const (
 	EventWaveFailed     = "wave.failed"
 )
 
+// eventsStream — JetStream-стрим для событий wave.
+const eventsStream = "WAVE_EVENTS"
+
 const connectTimeout = 5 * time.Second
 
-// Publisher — обёртка над nats.Conn. Один экземпляр на сервис,
+// Publisher — обёртка над nats.Conn + JetStream. Один экземпляр на сервис,
 // безопасен для конкурентного использования.
 type Publisher struct {
 	conn    *nats.Conn
 	subject string
+	js      nats.JetStreamContext
 }
 
-// Connect устанавливает соединение. Переподключение — на совести
-// клиента (бесконечные ретраи), публикация при разрыве вернёт ошибку.
+// Connect устанавливает соединение, создаёт JetStream-контекст и поток
+// для событий (если его ещё нет). Переподключение — на совести клиента
+// (бесконечные ретраи), публикация при разрыве вернёт ошибку.
 func Connect(url, subject string) (*Publisher, error) {
 	if url == "" || subject == "" {
 		return nil, errors.New("nats config is incomplete: url and subject are required")
@@ -41,7 +46,38 @@ func Connect(url, subject string) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Publisher{conn: conn, subject: subject}, nil
+	js, err := conn.JetStream()
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if err := ensureStream(js, eventsStream, subject); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &Publisher{conn: conn, subject: subject, js: js}, nil
+}
+
+// ensureStream создаёт stream, если он ещё не существует. Стрим с тем же
+// именем, но другим subject — конфликт конфигурации, ошибку не глушим.
+func ensureStream(js nats.JetStreamContext, name, subject string) error {
+	if _, err := js.StreamInfo(name); err == nil {
+		return nil
+	}
+	_, err := js.AddStream(&nats.StreamConfig{
+		Name:     name,
+		Subjects: []string{subject},
+		Storage:  nats.FileStorage,
+		// Событие, которое никто не прочёл за сутки, читать уже бессмысленно.
+		MaxAge: 24 * time.Hour,
+	})
+	return err
+}
+
+// JetStream отдаёт общий JetStream-контекст: им пользуется, например,
+// пул воркеров для очереди задач.
+func (p *Publisher) JetStream() nats.JetStreamContext {
+	return p.js
 }
 
 // WaveProcessing — обработка wave началась.
@@ -91,15 +127,16 @@ func (p *Publisher) Close() {
 	p.conn.Close()
 }
 
-// publish — единая точка отправки. Событие — уведомление, а не команда:
-// ошибка публикации не должна валить обработку, пишем в лог.
+// publish — единая точка отправки. Публикуем через JetStream: ждём ack
+// сервера, событие переживает рестарт NATS. Событие — уведомление, а не
+// команда: ошибка публикации не должна валить обработку, пишем в лог.
 func (p *Publisher) publish(v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		log.Printf("events: marshal %+v: %v", v, err)
 		return
 	}
-	if err := p.conn.Publish(p.subject, data); err != nil {
+	if _, err := p.js.Publish(p.subject, data); err != nil {
 		log.Printf("events: publish to %s: %v", p.subject, err)
 	}
 }

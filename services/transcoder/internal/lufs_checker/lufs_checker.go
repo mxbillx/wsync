@@ -34,7 +34,10 @@ func (c *Checker) Check(ctx context.Context, src string) (float64, error) {
 	defer cancel()
 
 	out, err := exec.CommandContext(ctx, "ffmpeg",
-		"-hide_banner", "-nostats", "-i", src,
+		"-hide_banner", "-nostats",
+		// Один поток на воркер: два воркера не должны драться за CPU.
+		"-threads", "1",
+		"-i", src,
 		"-af", "ebur128", "-f", "null", "-",
 	).CombinedOutput()
 	if err != nil {

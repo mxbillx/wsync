@@ -65,8 +65,12 @@ func run() error {
 	}
 	defer pub.Close()
 
-	// Пул переживает HTTP-запросы: при остановке дожидается принятых задач.
-	pool := workers.New(cfg.TranscoderWorkers, pub, lufs_checker.NewChecker(), audio_cutter.NewCutter(), s3Client)
+	// Пул переживает HTTP-запросы: при остановке дожидается уже взятых задач.
+	pool, err := workers.New(cfg.TranscoderWorkers, pub.JetStream(), cfg.NATS.JobsSubject,
+		pub, lufs_checker.NewChecker(), audio_cutter.NewCutter(), s3Client)
+	if err != nil {
+		return fmt.Errorf("create worker pool: %w", err)
+	}
 	defer pool.Stop()
 
 	upload.NewHandler(validator, pool).Register(mux)

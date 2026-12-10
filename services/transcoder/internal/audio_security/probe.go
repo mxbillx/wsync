@@ -42,6 +42,7 @@ func probe(ctx context.Context, path string) (*ffProbeOutput, *ValidationError) 
 
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "quiet",
+		"-threads", "1",
 		"-print_format", "json",
 		"-show_format",
 		"-show_streams",

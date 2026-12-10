@@ -43,8 +43,9 @@ type S3Config struct {
 
 // NATSConfig — параметры подключения к NATS.
 type NATSConfig struct {
-	URL     string // например nats://nats:4222
-	Subject string // subject для событий wave
+	URL        string // например nats://nats:4222
+	Subject    string // subject для событий wave
+	JobsSubject string // subject очереди задач на нарезку (JetStream)
 }
 
 // Load читает .env (если есть), затем переменные окружения и валидирует результат.
@@ -73,8 +74,9 @@ func Load() (Config, error) {
 			AutoCreateBucket: os.Getenv("S3_AUTO_CREATE_BUCKET") == "true",
 		},
 		NATS: NATSConfig{
-			URL:     os.Getenv("NATS_URL"),
-			Subject: getenv("NATS_SUBJECT", "wave.events"),
+			URL:         os.Getenv("NATS_URL"),
+			Subject:     getenv("NATS_SUBJECT", "wave.events"),
+			JobsSubject: getenv("NATS_JOBS_SUBJECT", "wave.jobs"),
 		},
 	}
 	if cfg.UploadSecret == "" {

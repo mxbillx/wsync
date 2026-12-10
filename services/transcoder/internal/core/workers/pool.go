@@ -1,13 +1,19 @@
 // Package workers — фиксированный пул воркеров для фоновой обработки
 // загруженных треков: lufs -> нарезка -> выгрузка в S3 -> события в NATS.
+// Очередь задач живёт в NATS JetStream (subject wave.jobs): задачи
+// переживают рестарт NATS, свободный воркер берёт следующую pull-запросом.
 package workers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/mxbillx/wsync/pkg/events"
 	"github.com/mxbillx/wsync/services/transcoder/internal/audio_cutter"
@@ -18,26 +24,35 @@ import (
 
 // jobTimeout — предел на всю обработку одного wave. ffmpeg/ffprobe имеют
 // собственные таймауты, это страховка на случай зависшей выгрузки в S3.
-const jobTimeout = 15 * time.Minute
+const jobTimeout = 2 * time.Minute
 
-// ErrPoolStopped — Submit после Stop: задача не принята.
-var ErrPoolStopped = errors.New("worker pool is stopped")
+// maxAckPending — сколько сообщений консьюмер может держать невзятыми;
+// с запасом к числу воркеров, чтобы Fetch не блокировался сервером.
+const maxAckPending = 8
+
+var (
+	// ErrPoolStopped — Submit после Stop: задача не принята, сервис останавливается.
+	ErrPoolStopped = errors.New("worker pool is stopped")
+	// ErrQueueFull — очередь временно забита или NATS не ответил на ack:
+	// задача не принята, можно повторить с задержкой.
+	ErrQueueFull = errors.New("job queue is full, retry later")
+)
 
 // Job — единица работы. Владеет meta: воркер удаляет временные файлы.
 type Job struct {
 	Meta *audio_security.AudioMeta
 }
 
-// Pool — пул из N воркеров с ограниченной очередью. Stop дожидается
-// завершения всех принятых задач, поэтому мёртвых горутин не остаётся.
+// Pool — пул из N воркеров поверх JetStream-очереди. Stop прекращает
+// приём задач и дожидается завершения уже взятых.
 type Pool struct {
-	jobs    chan Job
-	wg      sync.WaitGroup
-	stopMu  sync.Mutex
-	stopped bool
+	js      nats.JetStreamContext
+	subject string
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	stopMu sync.Mutex
+	stopCh chan struct{}
+	stopped bool
 
 	pub    *events.Publisher
 	lufs   *lufs_checker.Checker
@@ -45,87 +60,140 @@ type Pool struct {
 	store  *storage.Client
 }
 
-// New создаёт пул и запускает n воркеров.
-func New(n int, pub *events.Publisher, l *lufs_checker.Checker, c *audio_cutter.Cutter, s *storage.Client) *Pool {
-	ctx, cancel := context.WithCancel(context.Background())
-	p := &Pool{
-		// Очередь = 2n: всплеск поглощаем, но не копим бесконечно.
-		jobs:   make(chan Job, 2*n),
-		ctx:    ctx,
-		cancel: cancel,
-		pub:    pub,
-		lufs:   l,
-		cutter: c,
-		store:  s,
+// New создаёт JetStream-стрим и durable-консьюмер очереди задач и
+// запускает n воркеров.
+func New(n int, js nats.JetStreamContext, jobsSubject string, pub *events.Publisher, l *lufs_checker.Checker, c *audio_cutter.Cutter, s *storage.Client) (*Pool, error) {
+	if err := ensureJobsStream(js, jobsSubject); err != nil {
+		return nil, err
 	}
+	if err := ensureConsumer(js); err != nil {
+		return nil, err
+	}
+
+	p := &Pool{
+		js:      js,
+		subject: jobsSubject,
+		stopCh:  make(chan struct{}),
+		pub:     pub,
+		lufs:    l,
+		cutter:  c,
+		store:   s,
+	}
+
+	// Каждый воркер со своей pull-подпиской на общий durable-консьюмер:
+	// сообщения между ними сервер раздаёт сам.
 	p.wg.Add(n)
 	for i := range n {
-		go p.worker(i)
+		sub, err := js.PullSubscribe(jobsSubject, jobsDurable,
+			nats.ManualAck(),
+			nats.InactiveThreshold(time.Minute),
+		)
+		if err != nil {
+			p.stop()
+			p.wg.Wait()
+			return nil, fmt.Errorf("pull subscribe: %w", err)
+		}
+		go p.worker(i, sub)
 	}
-	return p
+	return p, nil
 }
 
-// Submit ставит задачу в очередь без блокировки. Очередь полна или пул
-// остановлен — задача отклонена, ответственность за meta остаётся на
-// вызывающем.
+// Submit публикует задачу в очередь без ожидания свободного воркера.
+// Задача не принята — ответственность за meta остаётся на вызывающем.
 func (p *Pool) Submit(j Job) error {
 	p.stopMu.Lock()
 	if p.stopped {
 		p.stopMu.Unlock()
 		return ErrPoolStopped
 	}
-	select {
-	case p.jobs <- j:
-		p.stopMu.Unlock()
-		return nil
-	default:
-		p.stopMu.Unlock()
-		return ErrPoolStopped
-	}
+	p.stopMu.Unlock()
+	return enqueue(p.js, p.subject, j)
 }
 
-// Stop прекращает приём задач, дожидается завершения всех принятых
-// и освобождает базовый контекст. Вызывается один раз.
+// Stop прекращает приём задач и дожидается завершения уже взятых.
+// Вызывается один раз.
 func (p *Pool) Stop() {
+	p.stop()
+	p.wg.Wait()
+}
+
+func (p *Pool) stop() {
 	p.stopMu.Lock()
+	defer p.stopMu.Unlock()
 	if p.stopped {
-		p.stopMu.Unlock()
 		return
 	}
 	p.stopped = true
-	close(p.jobs)
-	p.stopMu.Unlock()
-
-	p.wg.Wait()
-	p.cancel()
+	close(p.stopCh)
 }
 
-// worker читает очередь до её закрытия — горутина завершается гарантированно.
-func (p *Pool) worker(n int) {
+// worker в цикле забирает по одной задаче из очереди, пока не придёт
+// сигнал остановки. Fetch с коротким таймаутом — пустая очередь не
+// мешает завершиться.
+func (p *Pool) worker(n int, sub *nats.Subscription) {
 	defer p.wg.Done()
-	for j := range p.jobs {
-		p.process(n, j)
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		default:
+		}
+		msgs, err := sub.Fetch(1, nats.MaxWait(fetchWait))
+		switch {
+		case err == nats.ErrTimeout:
+			continue
+		case err != nil:
+			// Разрыв соединения — клиент переподключается сам; без
+			// паузы цикл будет крутиться вхолостую на ошибках.
+			log.Printf("worker-%d: fetch: %v", n, err)
+			time.Sleep(time.Second)
+			continue
+		}
+		for _, msg := range msgs {
+			p.handle(n, msg)
+		}
 	}
+}
+
+// handle разбирает сообщение, обрабатывает и закрывает его ack'ом
+// (в любом исходе — фейл уже опубликован событием wave.failed).
+func (p *Pool) handle(n int, msg *nats.Msg) {
+	var j Job
+	if err := json.Unmarshal(msg.Data, &j); err != nil || j.Meta == nil {
+		// Битое сообщение не имеет шансов — глушим навсегда.
+		log.Printf("worker-%d: malformed job message: %v", n, err)
+		msg.Term()
+		return
+	}
+	p.process(n, j)
+	msg.Ack()
 }
 
 // process — конвейер одного wave. Любой шаг упал — wave.failed,
 // временные каталоги в любом случае удаляются.
 func (p *Pool) process(n int, j Job) {
 	meta := j.Meta
-	ctx, cancel := context.WithTimeout(p.ctx, jobTimeout)
-	defer cancel()
+	if meta == nil {
+		return
+	}
 
-	log.Printf("worker-%d: wave %s processing (stack %s)", n, meta.WaveID, meta.StackID)
-	p.pub.WaveProcessing(meta.StackID, meta.WaveID, meta.UserID)
-
-	defer audio_security.CleanupDir(meta)
+	// Паника в стороннем коде не должна убить воркер: defer объявлен
+	// первой строкой, чтобы поймать падение в любом месте функции.
 	defer func() {
-		// Паника в стороннем коде не должна убить воркер.
 		if r := recover(); r != nil {
 			log.Printf("worker-%d: recovered panic in wave %s: %v", n, meta.WaveID, r)
 			p.fail(meta, "internal_panic", "unexpected panic during processing")
 		}
+		audio_security.CleanupDir(meta)
 	}()
+
+	// Жизнь задачи не привязана к HTTP-запросу, поэтому базовый контекст —
+	// Background, а не контекст воркера или сервиса.
+	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	defer cancel()
+
+	log.Printf("worker-%d: wave %s processing (stack %s)", n, meta.WaveID, meta.StackID)
+	p.pub.WaveProcessing(meta.StackID, meta.WaveID, meta.UserID)
 
 	lufs, err := p.lufs.Check(ctx, meta.FilePath)
 	if err != nil {

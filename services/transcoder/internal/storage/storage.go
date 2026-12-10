@@ -6,6 +6,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -55,6 +56,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
 		Region: cfg.Region,
 		Secure: cfg.UseSSL,
+		// 30 секунд на каждый HTTP-запрос к S3: не ждём мёртвый сокет
+		// до jobTimeout.
+		Transport: &timeoutTransport{inner: http.DefaultTransport, timeout: requestTimeout},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create s3 client: %w", err)

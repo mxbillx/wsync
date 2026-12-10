@@ -120,6 +120,8 @@ func (c *Cutter) runFFmpeg(ctx context.Context, src, workDir string) error {
 		"-y",
 		"-i", src,
 		"-vn",
+		// Один поток на воркер: два воркера не должны драться за CPU.
+		"-threads", "1",
 		"-c:a", "aac",
 		"-b:a", "256k",
 		"-ar", "48000",
