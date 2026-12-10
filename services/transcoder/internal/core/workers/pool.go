@@ -77,6 +77,12 @@ type Pool struct {
 // New создаёт JetStream-стрим и durable-консьюмер очереди задач и
 // запускает n воркеров.
 func New(n int, js jetstream.JetStream, jobsSubject string, pub *events.Publisher, l *lufs_checker.Checker, c *audio_cutter.Cutter, s *storage.Client) (*Pool, error) {
+	// Остатки временных каталогов от предыдущих запусков: задача старше
+	// MaxAge стрима мертва (файл при рестарте всё равно потерян), её
+	// каталоги — мусор. Best-effort: сбой очистки сервис не останавливает.
+	audio_cutter.CleanupStale(streamMaxAge)
+	audio_security.CleanupStale(streamMaxAge)
+
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 	defer cancel()
 	if err := ensureJobsStream(ctx, js, jobsSubject); err != nil {

@@ -16,6 +16,10 @@ import (
 const (
 	// jobsStream — стрим очереди задач на нарезку.
 	jobsStream = "WAVE_JOBS"
+	// streamMaxAge — сколько невзятая задача живёт в стриме (MaxAge).
+	// Используется и для очистки временных каталогов при старте пула:
+	// задача старше этого срока мертва, её временные файлы — тоже.
+	streamMaxAge = time.Hour
 	// jobsDurable — durable-консьюмер; воркеры делят его конкурентно.
 	jobsDurable = "transcoder-workers"
 	// ackWait — сколько сервер ждёт ack. Должен быть заметно больше
@@ -49,7 +53,7 @@ func streamConfig(subject string) jetstream.StreamConfig {
 		Retention: jetstream.WorkQueuePolicy,
 		// Задачи — файлы на диске: невзятая задача старше часа мертва
 		// (файл при рестарте сервиса всё равно потерян).
-		MaxAge:  time.Hour,
+		MaxAge:  streamMaxAge,
 		MaxMsgs: maxMsgs,
 	}
 }

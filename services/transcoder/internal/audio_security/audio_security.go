@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/mxbillx/wsync/pkg/jwt"
@@ -176,4 +178,28 @@ func CleanupDir(meta *AudioMeta) {
 		return
 	}
 	os.RemoveAll(filepath.Dir(meta.FilePath))
+}
+
+// CleanupStale удаляет временные каталоги проверок, оставшиеся от
+// предыдущих запусков: сервис мог упасть между Inspect и CleanupDir.
+// Вызывается при старте пула воркеров; каталоги старше maxAge считаются
+// мёртвыми — задачи в очереди живут не дольше MaxAge стрима.
+func CleanupStale(maxAge time.Duration) {
+	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), tmpDirPattern))
+	if err != nil {
+		log.Printf("cleanup %s: %v", tmpDirPattern, err)
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, dir := range dirs {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("cleanup %s: %v", dir, err)
+			continue
+		}
+		log.Printf("cleanup: removed stale %s", dir)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,33 @@ type CutResult struct {
 func (r *CutResult) Cleanup() {
 	if r != nil && r.WorkDir != "" {
 		os.RemoveAll(r.WorkDir)
+	}
+}
+
+// CleanupStale удаляет рабочие каталоги, оставшиеся от предыдущих запусков:
+// воркер мог упасть до выгрузки, и /tmp/hls/<uuid>/ остаётся на диске.
+// Вызывается при старте пула воркеров; каталоги старше maxAge считаются
+// мёртвыми — задачи в очереди живут не дольше MaxAge стрима.
+func CleanupStale(maxAge time.Duration) {
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("cleanup %s: %v", tmpRoot, err)
+		}
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !e.IsDir() || info.ModTime().After(cutoff) {
+			continue
+		}
+		dir := filepath.Join(tmpRoot, e.Name())
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("cleanup %s: %v", dir, err)
+			continue
+		}
+		log.Printf("cleanup: removed stale %s", dir)
 	}
 }
 
