@@ -44,6 +44,7 @@ type S3Config struct {
 // NATSConfig — параметры подключения к NATS.
 type NATSConfig struct {
 	URL         string // например nats://nats:4222
+	Token       string // токен авторизации (nats --auth); пусто — без авторизации
 	Subject     string // subject для событий wave
 	JobsSubject string // subject очереди задач на нарезку (JetStream)
 }
@@ -75,6 +76,7 @@ func Load() (Config, error) {
 		},
 		NATS: NATSConfig{
 			URL:         os.Getenv("NATS_URL"),
+			Token:       os.Getenv("NATS_TOKEN"),
 			Subject:     getenv("NATS_SUBJECT", "wave.events"),
 			JobsSubject: getenv("NATS_JOBS_SUBJECT", "wave.jobs"),
 		},

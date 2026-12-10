@@ -37,17 +37,22 @@ type Publisher struct {
 }
 
 // Connect устанавливает соединение, создаёт JetStream-контекст и поток
-// для событий (если его ещё нет). Переподключение — на совести клиента
-// (бесконечные ретраи), публикация при разрыве вернёт ошибку.
-func Connect(url, subject string) (*Publisher, error) {
+// для событий (если его ещё нет). token — токен авторизации NATS (--auth);
+// пустая строка — подключение без авторизации. Переподключение — на совести
+// клиента (бесконечные ретраи), публикация при разрыве вернёт ошибку.
+func Connect(url, token, subject string) (*Publisher, error) {
 	if url == "" || subject == "" {
 		return nil, errors.New("nats config is incomplete: url and subject are required")
 	}
-	conn, err := nats.Connect(url,
+	opts := []nats.Option{
 		nats.Timeout(connectTimeout),
 		nats.RetryOnFailedConnect(true),
 		nats.MaxReconnects(-1),
-	)
+	}
+	if token != "" {
+		opts = append(opts, nats.Token(token))
+	}
+	conn, err := nats.Connect(url, opts...)
 	if err != nil {
 		return nil, err
 	}

@@ -59,7 +59,7 @@ func run() error {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	pub, err := events.Connect(cfg.NATS.URL, cfg.NATS.Subject)
+	pub, err := events.Connect(cfg.NATS.URL, cfg.NATS.Token, cfg.NATS.Subject)
 	if err != nil {
 		return fmt.Errorf("connect nats: %w", err)
 	}

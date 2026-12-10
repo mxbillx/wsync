@@ -22,7 +22,9 @@ services:
       S3_AUTO_CREATE_BUCKET: ${S3_AUTO_CREATE_BUCKET:-false}
       TRANSCODER_WORKERS: ${TRANSCODER_WORKERS:-2}
       NATS_URL: ${NATS_URL:-nats://nats:4222}
+      NATS_TOKEN: ${NATS_TOKEN:-}
       NATS_SUBJECT: ${NATS_SUBJECT:-wave.events}
+      NATS_JOBS_SUBJECT: ${NATS_JOBS_SUBJECT:-wave.jobs}
     depends_on:
       nats:
         condition: service_started
