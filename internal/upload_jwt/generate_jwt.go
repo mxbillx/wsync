@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/mxbillx/wsync-transcoder/internal/uuidv7"
 )
 
 // GenerateUploadToken подписывает upload JWT тем же форматом, который
@@ -19,11 +21,13 @@ func GenerateUploadToken(secret string, maxUploadBytes int64, ttl time.Duration)
 	}
 
 	claims := UploadClaims{
+		ID:             uuidv7.New(),
+		ExpiresAt:      jwt.NewNumericDate(time.Now().Add(ttl)),
+		IssuedAt:       jwt.NewNumericDate(time.Now()),
 		MaxUploadBytes: maxUploadBytes,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
+		UserID:         uuidv7.New(),
+		CassetteID:     uuidv7.New(),
+		TakeID:         uuidv7.New(),
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
 }

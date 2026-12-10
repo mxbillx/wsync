@@ -18,5 +18,20 @@ services:
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_USE_SSL: ${S3_USE_SSL:-false}
       S3_AUTO_CREATE_BUCKET: ${S3_AUTO_CREATE_BUCKET:-false}
+      GO_COUNT: ${GO_COUNT:-2}
+      NATS_URL: ${NATS_URL:-nats://nats:4222}
+      NATS_SUBJECT: ${NATS_SUBJECT:-take.events}
+    depends_on:
+      nats:
+        condition: service_started
     ports:
       - "${PORT:-8080}:${PORT:-8080}"
+
+  # NATS — публикация событий take.processing / take.ready / take.failed.
+  # Без JetStream: события — уведомления, персистентность подключим позже.
+  nats:
+    image: nats:2.11-alpine
+    command: -m 8222 # мониторинг на 8222
+    ports:
+      - "127.0.0.1:4222:4222" # клиентский порт — для локальных consumers
+      - "127.0.0.1:8222:8222" # веб-мониторинг

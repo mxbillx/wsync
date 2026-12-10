@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os/signal"
@@ -11,6 +12,8 @@ import (
 	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
 	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
 	"github.com/mxbillx/wsync-transcoder/internal/config"
+	"github.com/mxbillx/wsync-transcoder/internal/core/workers"
+	"github.com/mxbillx/wsync-transcoder/internal/events"
 	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
 	"github.com/mxbillx/wsync-transcoder/internal/storage"
 	"github.com/mxbillx/wsync-transcoder/internal/upload"
@@ -55,7 +58,18 @@ func run() error {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	upload.NewHandler(validator, audio_cutter.NewCutter(), s3Client, lufs_checker.NewChecker()).Register(mux)
+
+	pub, err := events.Connect(cfg.NATS.URL, cfg.NATS.Subject)
+	if err != nil {
+		return fmt.Errorf("connect nats: %w", err)
+	}
+	defer pub.Close()
+
+	// Пул переживает HTTP-запросы: при остановке дожидается принятых задач.
+	pool := workers.New(cfg.Workers, pub, lufs_checker.NewChecker(), audio_cutter.NewCutter(), s3Client)
+	defer pool.Stop()
+
+	upload.NewHandler(validator, pool).Register(mux)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr(),

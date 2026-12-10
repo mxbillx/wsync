@@ -21,7 +21,7 @@ const (
 // ValidationError — типизированная ошибка проверки файла.
 // Code можно отдавать клиенту, Detail — писать в лог/показывать как текст.
 type ValidationError struct {
-	Code  ErrorCode
+	Code   ErrorCode
 	Detail string
 }
 

@@ -1,31 +1,28 @@
-// Package upload — HTTP-эндпоинт POST /upload: склеивает audio_security
-// (проверка загрузки), audio_cutter (нарезка в HLS) и storage (выгрузка в S3).
+// Package upload — HTTP-эндпоинт POST /upload. Хендлер только валидирует
+// загрузку (audio_security) и передаёт файл в пул воркеров; нарезка,
+// выгрузка в S3 и события публикуются асинхронно, поэтому клиент сразу
+// получает 202 Accepted.
 package upload
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
 
-	"github.com/google/uuid"
-
-	"github.com/mxbillx/wsync-transcoder/internal/audio_cutter"
 	"github.com/mxbillx/wsync-transcoder/internal/audio_security"
-	"github.com/mxbillx/wsync-transcoder/internal/lufs_checker"
-	"github.com/mxbillx/wsync-transcoder/internal/storage"
+	"github.com/mxbillx/wsync-transcoder/internal/core/workers"
 )
 
 // Handler обрабатывает загрузку трека. Все зависимости создаются один раз.
 type Handler struct {
 	validator *audio_security.Validator
-	cutter    *audio_cutter.Cutter
-	storage   *storage.Client
-	lufs      *lufs_checker.Checker
+	pool      *workers.Pool
 }
 
 // NewHandler собирает хендлер.
-func NewHandler(v *audio_security.Validator, c *audio_cutter.Cutter, s *storage.Client, l *lufs_checker.Checker) *Handler {
-	return &Handler{validator: v, cutter: c, storage: s, lufs: l}
+func NewHandler(v *audio_security.Validator, pool *workers.Pool) *Handler {
+	return &Handler{validator: v, pool: pool}
 }
 
 // Register добавляет маршрут в mux.
@@ -33,59 +30,40 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /upload", h.handle)
 }
 
-// uploadResponse — ответ об успешной обработке.
-type uploadResponse struct {
-	ManifestKey   string  `json:"manifest_key"`
-	Prefix        string  `json:"prefix"`
-	UploadedFiles int     `json:"uploaded_files"`
-	SegmentCount  int     `json:"segment_count"`
-	Lufs          float64 `json:"lufs"`
+// acceptedResponse — тело ответа 202: take принят в обработку.
+type acceptedResponse struct {
+	CassetteID string `json:"cassette_id"`
+	TakeID     string `json:"take_id"`
+	UserID     string `json:"user_id"`
+	Status     string `json:"status"`
 }
 
-// handle: проверка -> нарезка -> выгрузка. На любом шаге временные
-// каталоги удаляются, клиенту возвращается краткий статус.
+// handle: валидация -> постановка в пул -> 202. Дальнейшая обработка живёт
+// в воркере и переживает HTTP-запрос, поэтому контекст запроса не годится —
+// используем Background и свой таймаут внутри воркера.
 func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
-	meta, vErr := h.validator.Inspect(r.Context(), r)
+	meta, vErr := h.validator.Inspect(context.Background(), r)
 	if vErr != nil {
 		respondError(w, vErr)
 		return
 	}
-	defer audio_security.CleanupDir(meta)
 
-	lufs, err := h.lufs.Check(r.Context(), meta.FilePath)
-	if err != nil {
-		log.Printf("upload: lufs check failed: %v", err)
-		http.Error(w, "lufs check failed", http.StatusInternalServerError)
+	if err := h.pool.Submit(workers.Job{Meta: meta}); err != nil {
+		// Пул остановлен или очередь полна: файл не принят, воркер его
+		// не увидит — прибираемся здесь.
+		audio_security.CleanupDir(meta)
+		log.Printf("upload: pool unavailable: %v", err)
+		http.Error(w, `{"error":"service_unavailable"}`, http.StatusServiceUnavailable)
 		return
 	}
-
-	cut, err := h.cutter.Cut(r.Context(), meta)
-	if err != nil {
-		log.Printf("upload: cut failed: %v", err)
-		http.Error(w, "cut failed", http.StatusInternalServerError)
-		return
-	}
-	defer cut.Cleanup()
-
-	prefix := "tracks/" + uuid.NewString()
-	res, err := h.storage.UploadHLS(r.Context(), prefix, cut)
-	if err != nil {
-		log.Printf("upload: s3 upload failed: %v", err)
-		http.Error(w, "upload to storage failed", http.StatusInternalServerError)
-		return
-	}
-
-	log.Printf("upload: ok prefix=%s files=%d segments=%d bytes=%d lufs=%.1f",
-		res.Prefix, res.UploadedFiles, cut.SegmentCount, res.TotalBytes, lufs)
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(uploadResponse{
-		ManifestKey:   res.ManifestKey,
-		Prefix:        res.Prefix,
-		UploadedFiles: res.UploadedFiles,
-		SegmentCount:  cut.SegmentCount,
-		Lufs:          lufs,
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(acceptedResponse{
+		CassetteID: meta.CassetteID,
+		TakeID:     meta.TakeID,
+		UserID:     meta.UserID,
+		Status:     "processing",
 	})
 }
 

@@ -13,15 +13,15 @@ const sniffSize = 512
 // запятую — сверяем по токенам) и кодеки.
 var (
 	allowedFormatNames = map[string]bool{
-		"wav":    true,
-		"flac":   true,
-		"mp3":    true,
-		"ogg":    true,
-		"mp4":    true, // m4a — это mp4-контейнер
-		"m4a":    true,
-		"aac":    true, // сырой aac-поток (adts)
-		"adts":   true,
-		"mov":    true, // m4a-файлы из GarageBand/Logic начинаются с mov
+		"wav":  true,
+		"flac": true,
+		"mp3":  true,
+		"ogg":  true,
+		"mp4":  true, // m4a — это mp4-контейнер
+		"m4a":  true,
+		"aac":  true, // сырой aac-поток (adts)
+		"adts": true,
+		"mov":  true, // m4a-файлы из GarageBand/Logic начинаются с mov
 	}
 
 	allowedAudioCodecs = map[string]bool{

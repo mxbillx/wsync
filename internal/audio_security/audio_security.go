@@ -50,6 +50,13 @@ type AudioMeta struct {
 	// подтверждено ffprobe). Владелец файла — вызывающий: обязан удалить его
 	// после использования (см. Cleanup).
 	FilePath string
+
+	// Идентификаторы и квота из проверенного upload JWT. Нужны дальше по
+	// конвейеру (префикс S3, события), чтобы не разбирать токен повторно.
+	UserID         string
+	CassetteID     string
+	TakeID         string
+	MaxUploadBytes int64
 }
 
 // Inspect проверяет загрузку и возвращает метаданные и путь к безопасному
@@ -111,10 +118,14 @@ func (v *Validator) Inspect(ctx context.Context, r *http.Request) (*AudioMeta, *
 	}
 
 	return &AudioMeta{
-		DurationSec: res.DurationFloat,
-		FormatName:  res.Format.FormatName,
-		AudioCodecs: audioCodecs(res),
-		FilePath:    path,
+		DurationSec:    res.DurationFloat,
+		FormatName:     res.Format.FormatName,
+		AudioCodecs:    audioCodecs(res),
+		FilePath:       path,
+		UserID:         claims.UserID,
+		CassetteID:     claims.CassetteID,
+		TakeID:         claims.TakeID,
+		MaxUploadBytes: claims.MaxUploadBytes,
 	}, nil
 }
 
